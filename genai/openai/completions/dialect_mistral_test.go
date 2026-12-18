@@ -105,7 +105,10 @@ func TestMistralPlainStringResponses(t *testing.T) {
 			}
 			final = resp
 		}
-		if final == nil || final.Content == nil || len(final.Content.Parts) != 1 {
+		if final == nil || final.Content == nil {
+			t.Fatalf("missing final response")
+		}
+		if len(final.Content.Parts) != 1 {
 			t.Fatalf("final response = %#v, want one part", final)
 		}
 		if final.Content.Parts[0].Thought || final.Content.Parts[0].Text != "ok" {
@@ -119,7 +122,7 @@ func TestMistralWireReasoningAndToolIDs(t *testing.T) {
 		Config: &genai.GenerateContentConfig{},
 		Contents: []*genai.Content{
 			{Role: genai.RoleModel, Parts: []*genai.Part{
-				{Thought: true, Text: "reason"},
+				{Thought: true, Text: "reason", ThoughtSignature: []byte("sig")},
 				{Text: "ok"},
 				{FunctionCall: &genai.FunctionCall{ID: "call_abc-123_xyz", Name: "say_ok", Args: map[string]any{}}},
 			}},
@@ -141,6 +144,9 @@ func TestMistralWireReasoningAndToolIDs(t *testing.T) {
 	items, ok := thinking["thinking"].([]any)
 	if !ok || len(items) != 1 || items[0].(map[string]any)["text"] != "reason" {
 		t.Fatalf("thinking items = %#v, want reason", thinking["thinking"])
+	}
+	if thinking["signature"] != "sig" {
+		t.Errorf("thinking signature = %#v, want sig", thinking["signature"])
 	}
 	text, ok := content[1].(map[string]any)
 	if !ok || text["type"] != "text" || text["text"] != "ok" {

@@ -32,6 +32,8 @@ const (
 	ReasoningEgressOmit ReasoningEgressMode = "omit"
 )
 
+const reasoningContentChunksKey = "adk-utils.reasoning_content_chunks"
+
 // ReasoningAccumulator rebuilds one streamed turn's parts from the
 // Parts a ReasoningDecoder decoded off the deltas.
 type ReasoningAccumulator interface {
@@ -150,9 +152,31 @@ func decodeContentParts(rawJSON string) ([]*genai.Part, bool) {
 	return []*genai.Part{{Text: text}}, true
 }
 
+func consolidateTextParts(parts []*genai.Part) []*genai.Part {
+	if len(parts) == 0 {
+		return nil
+	}
+	consolidated := make([]*genai.Part, 0, len(parts))
+	for _, part := range parts {
+		if part == nil {
+			continue
+		}
+		if len(consolidated) > 0 {
+			last := consolidated[len(consolidated)-1]
+			if !last.Thought && !part.Thought && len(last.ThoughtSignature) == 0 && len(part.ThoughtSignature) == 0 {
+				last.Text += part.Text
+				continue
+			}
+		}
+		clone := *part
+		consolidated = append(consolidated, &clone)
+	}
+	return consolidated
+}
+
 func contentHandled(rawJSON string, decoded []*genai.Part) bool {
 	expected, ok := decodeContentParts(rawJSON)
-	if !ok {
+	if !ok || len(expected) == 0 {
 		return false
 	}
 	return containsContentParts(expected, decoded)

@@ -8,9 +8,7 @@ import (
 	"encoding/hex"
 
 	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/shared"
-	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
 
@@ -44,11 +42,26 @@ func isMistralToolID(id string) bool {
 }
 
 func (MistralDialect) EncodeReasoning(thoughts []*genai.Part) map[string]any {
-	texts := readableThoughtTexts(thoughts)
-	if len(texts) == 0 {
+	chunks := make([]map[string]any, 0, len(thoughts))
+	for _, thought := range thoughts {
+		if thought == nil {
+			continue
+		}
+		chunk := map[string]any{
+			"type": "thinking",
+			"thinking": []map[string]any{
+				{"type": "text", "text": thought.Text},
+			},
+		}
+		if len(thought.ThoughtSignature) > 0 {
+			chunk["signature"] = string(thought.ThoughtSignature)
+		}
+		chunks = append(chunks, chunk)
+	}
+	if len(chunks) == 0 {
 		return nil
 	}
-	return map[string]any{"reasoning_content": joinTexts(texts)}
+	return map[string]any{reasoningContentChunksKey: chunks}
 }
 
 func (MistralDialect) ApplyThinkingLevel(params *openai.ChatCompletionNewParams, level genai.ThinkingLevel) {
@@ -90,51 +103,22 @@ type mistralReasoningAccumulator struct {
 }
 
 func (a *mistralReasoningAccumulator) AddDelta(parts []*genai.Part) {
-	a.parts = append(a.parts, parts...)
+	for _, part := range parts {
+		if part == nil {
+			continue
+		}
+		if len(a.parts) > 0 {
+			last := a.parts[len(a.parts)-1]
+			if last.Thought == part.Thought && string(last.ThoughtSignature) == string(part.ThoughtSignature) {
+				last.Text += part.Text
+				continue
+			}
+		}
+		clone := *part
+		a.parts = append(a.parts, &clone)
+	}
 }
 
 func (a *mistralReasoningAccumulator) Parts() []*genai.Part {
 	return a.parts
-}
-
-func (MistralDialect) AdjustParams(params *openai.ChatCompletionNewParams, _ *model.LLMRequest, _ bool) {
-	for i := range params.Messages {
-		assistant := params.Messages[i].OfAssistant
-		if assistant == nil {
-			continue
-		}
-		extras := assistant.ExtraFields()
-		reasoning, ok := extras["reasoning_content"].(string)
-		if !ok || reasoning == "" {
-			continue
-		}
-
-		hasString := !param.IsOmitted(assistant.Content.OfString)
-		if !hasString && len(assistant.Content.OfArrayOfContentParts) > 0 {
-			continue
-		}
-		parts := []openai.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion{
-			mistralContentPart(map[string]any{
-				"type": "thinking",
-				"thinking": []map[string]any{
-					{"type": "text", "text": reasoning},
-				},
-			}),
-		}
-		if hasString && assistant.Content.OfString.Value != "" {
-			parts = append(parts, mistralContentPart(map[string]any{
-				"type": "text",
-				"text": assistant.Content.OfString.Value,
-			}))
-		}
-
-		assistant.Content.OfString = param.Opt[string]{}
-		assistant.Content.OfArrayOfContentParts = parts
-		delete(extras, "reasoning_content")
-		assistant.SetExtraFields(extras)
-	}
-}
-
-func mistralContentPart(value any) openai.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion {
-	return param.Override[openai.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion](value)
 }

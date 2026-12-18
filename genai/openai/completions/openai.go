@@ -273,7 +273,8 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 		if m.reasoningDecoder != nil {
 			reasoningAcc = m.reasoningDecoder.NewAccumulator()
 		}
-		allContentHandled := true
+		var decodedParts []*genai.Part
+		var fallbackContent []string
 
 		// Yield partial responses as chunks arrive
 		for stream.Next() {
@@ -294,7 +295,11 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 				reasoningAcc.AddDelta(reasoningParts)
 			}
 			handled := m.reasoningDecoder != nil && contentHandled(delta.RawJSON(), reasoningParts)
-			allContentHandled = allContentHandled && handled
+			if handled {
+				decodedParts = append(decodedParts, reasoningParts...)
+			} else if delta.Content != "" {
+				fallbackContent = append(fallbackContent, delta.Content)
+			}
 
 			if delta.Content == "" && len(reasoningParts) == 0 {
 				continue
@@ -328,7 +333,7 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 		}
 
 		// Build and yield final aggregated response
-		yield(m.buildStreamFinalResponse(&acc, reasoningAcc, allContentHandled && reasoningAcc != nil), nil)
+		yield(m.buildStreamFinalResponse(&acc, reasoningAcc, decodedParts, fallbackContent), nil)
 	}
 }
 
@@ -336,22 +341,30 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 // stream data. Reasoning comes from the adapter's own accumulator, not from
 // acc: the SDK aggregate keeps no raw JSON, so there is nothing to read
 // there. The accumulator is nil when no dialect decodes reasoning.
-func (m *Model) buildStreamFinalResponse(acc *openai.ChatCompletionAccumulator, reasoning ReasoningAccumulator, useAccumulatedContent ...bool) *model.LLMResponse {
+func (m *Model) buildStreamFinalResponse(acc *openai.ChatCompletionAccumulator, reasoning ReasoningAccumulator, contentArgs ...any) *model.LLMResponse {
 	content := &genai.Content{
 		Role:  genai.RoleModel,
 		Parts: []*genai.Part{},
 	}
 
-	useAccumulated := len(useAccumulatedContent) > 0 && useAccumulatedContent[0] && reasoning != nil
-	if useAccumulated {
-		content.Parts = append(content.Parts, reasoning.Parts()...)
+	var decodedParts []*genai.Part
+	var fallbackContent []string
+	if len(contentArgs) > 0 {
+		decodedParts, _ = contentArgs[0].([]*genai.Part)
+	}
+	if len(contentArgs) > 1 {
+		fallbackContent, _ = contentArgs[1].([]string)
+	}
+
+	if len(decodedParts) > 0 {
+		content.Parts = append(content.Parts, consolidateTextParts(decodedParts)...)
 	} else {
-		// Reasoning Parts go before the final-answer Part to preserve the
-		// temporal order in which the model produced the tokens.
 		if reasoning != nil {
 			content.Parts = append(content.Parts, reasoning.Parts()...)
 		}
-		if len(acc.Choices) > 0 && acc.Choices[0].Message.Content != "" {
+		if len(fallbackContent) > 0 {
+			content.Parts = append(content.Parts, &genai.Part{Text: joinTexts(fallbackContent)})
+		} else if len(acc.Choices) > 0 && acc.Choices[0].Message.Content != "" {
 			content.Parts = append(content.Parts, &genai.Part{Text: acc.Choices[0].Message.Content})
 		}
 	}
@@ -714,7 +727,19 @@ func buildUserMessage(texts []string, media []openai.ChatCompletionContentPartUn
 func buildAssistantMessage(texts []string, toolCalls []openai.ChatCompletionMessageToolCallUnionParam, reasoningExtra map[string]any) *openai.ChatCompletionMessageParamUnion {
 	msg := openai.ChatCompletionAssistantMessageParam{}
 
-	if len(texts) > 0 {
+	if chunks, ok := reasoningExtra[reasoningContentChunksKey].([]map[string]any); ok {
+		parts := make([]openai.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion, 0, len(chunks)+1)
+		for _, chunk := range chunks {
+			parts = append(parts, param.Override[openai.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion](chunk))
+		}
+		if len(texts) > 0 {
+			parts = append(parts, param.Override[openai.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion](map[string]any{
+				"type": "text",
+				"text": joinTexts(texts),
+			}))
+		}
+		msg.Content = openai.ChatCompletionAssistantMessageParamContentUnion{OfArrayOfContentParts: parts}
+	} else if len(texts) > 0 {
 		msg.Content = openai.ChatCompletionAssistantMessageParamContentUnion{
 			OfString: openai.String(joinTexts(texts)),
 		}
@@ -723,7 +748,13 @@ func buildAssistantMessage(texts []string, toolCalls []openai.ChatCompletionMess
 		msg.ToolCalls = toolCalls
 	}
 	if len(reasoningExtra) > 0 {
-		msg.SetExtraFields(reasoningExtra)
+		extra := make(map[string]any, len(reasoningExtra))
+		for key, value := range reasoningExtra {
+			if key != reasoningContentChunksKey {
+				extra[key] = value
+			}
+		}
+		msg.SetExtraFields(extra)
 	}
 
 	return &openai.ChatCompletionMessageParamUnion{OfAssistant: &msg}
