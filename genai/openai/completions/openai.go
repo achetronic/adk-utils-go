@@ -53,6 +53,7 @@ type Model struct {
 	toolIDNormalizer ToolIDNormalizer
 	paramsAdjuster   ParamsAdjuster
 	reasoningDecoder ReasoningDecoder
+	contentDecoder   ResponseContentDecoder
 	reasoningEncoder ReasoningEncoder
 	usageDecoder     UsageDecoder
 	thinkingMapper   ThinkingMapper
@@ -200,6 +201,7 @@ func New(cfg Config) *Model {
 		m.toolIDNormalizer, _ = d.(ToolIDNormalizer)
 		m.paramsAdjuster, _ = d.(ParamsAdjuster)
 		m.reasoningDecoder, _ = d.(ReasoningDecoder)
+		m.contentDecoder, _ = d.(ResponseContentDecoder)
 		m.reasoningEncoder, _ = d.(ReasoningEncoder)
 		m.usageDecoder, _ = d.(UsageDecoder)
 		m.thinkingMapper, _ = d.(ThinkingMapper)
@@ -273,6 +275,7 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 		if m.reasoningDecoder != nil {
 			reasoningAcc = m.reasoningDecoder.NewAccumulator()
 		}
+		var decodedContent []*genai.Part
 
 		// Yield partial responses as chunks arrive
 		for stream.Next() {
@@ -287,25 +290,28 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 			// Reasoning arrives in fields the official Chat Completions schema
 			// does not define, so the dialect reads it from the raw JSON
 			// envelope rather than from a typed field on Delta.
-			var reasoningParts []*genai.Part
-			if reasoningAcc != nil {
-				reasoningParts = m.reasoningDecoder.DecodeDelta(delta.RawJSON())
-				reasoningAcc.AddDelta(reasoningParts)
-			}
+			var parts []*genai.Part
+			if m.contentDecoder != nil {
+				parts = m.contentDecoder.DecodeContent(delta.RawJSON())
+				decodedContent = append(decodedContent, parts...)
+			} else {
+				var reasoningParts []*genai.Part
+				if reasoningAcc != nil {
+					reasoningParts = m.reasoningDecoder.DecodeDelta(delta.RawJSON())
+					reasoningAcc.AddDelta(reasoningParts)
+				}
+				if delta.Content == "" && len(reasoningParts) == 0 {
+					continue
+				}
 
-			if delta.Content == "" && len(reasoningParts) == 0 {
+				parts = make([]*genai.Part, 0, len(reasoningParts)+1)
+				parts = append(parts, reasoningParts...)
+				if delta.Content != "" {
+					parts = append(parts, &genai.Part{Text: delta.Content})
+				}
+			}
+			if len(parts) == 0 {
 				continue
-			}
-
-			// Order is significant: reasoning tokens are emitted before the
-			// final answer tokens, so the Part order mirrors the temporal
-			// order in which the model produced them. Downstream consumers
-			// (e.g. ADK's llmagent) iterate parts and filter on Thought, so
-			// having reasoning first matches the natural transcript order.
-			parts := make([]*genai.Part, 0, len(reasoningParts)+1)
-			parts = append(parts, reasoningParts...)
-			if delta.Content != "" {
-				parts = append(parts, &genai.Part{Text: delta.Content})
 			}
 
 			llmResp := &model.LLMResponse{
@@ -327,7 +333,7 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 		}
 
 		// Build and yield final aggregated response
-		yield(m.buildStreamFinalResponse(&acc, reasoningAcc), nil)
+		yield(m.buildStreamFinalResponse(&acc, reasoningAcc, decodedContent), nil)
 	}
 }
 
@@ -335,29 +341,32 @@ func (m *Model) generateStream(ctx context.Context, req *model.LLMRequest) iter.
 // stream data. Reasoning comes from the adapter's own accumulator, not from
 // acc: the SDK aggregate keeps no raw JSON, so there is nothing to read
 // there. The accumulator is nil when no dialect decodes reasoning.
-func (m *Model) buildStreamFinalResponse(acc *openai.ChatCompletionAccumulator, reasoning ReasoningAccumulator) *model.LLMResponse {
+func (m *Model) buildStreamFinalResponse(acc *openai.ChatCompletionAccumulator, reasoning ReasoningAccumulator, decoded ...[]*genai.Part) *model.LLMResponse {
 	content := &genai.Content{
 		Role:  genai.RoleModel,
 		Parts: []*genai.Part{},
 	}
 
-	// Reasoning Parts go before the final-answer Part to preserve the
-	// temporal order in which the model produced the tokens.
-	if reasoning != nil {
-		content.Parts = append(content.Parts, reasoning.Parts()...)
+	if m.contentDecoder != nil && len(decoded) > 0 {
+		content.Parts = append(content.Parts, decoded[0]...)
+	} else {
+		// Reasoning Parts go before the final-answer Part to preserve the
+		// temporal order in which the model produced the tokens.
+		if reasoning != nil {
+			content.Parts = append(content.Parts, reasoning.Parts()...)
+		}
+		if len(acc.Choices) > 0 && acc.Choices[0].Message.Content != "" {
+			content.Parts = append(content.Parts, &genai.Part{Text: acc.Choices[0].Message.Content})
+		}
 	}
 
 	if len(acc.Choices) > 0 {
 		choice := acc.Choices[0]
 
-		if choice.Message.Content != "" {
-			content.Parts = append(content.Parts, &genai.Part{Text: choice.Message.Content})
-		}
-
 		for _, tc := range choice.Message.ToolCalls {
 			content.Parts = append(content.Parts, &genai.Part{
 				FunctionCall: &genai.FunctionCall{
-					ID:   tc.ID,
+					ID:   m.denormalizeToolCallID(tc.ID),
 					Name: tc.Function.Name,
 					Args: parseJSONArgs(tc.Function.Arguments),
 				},
@@ -736,22 +745,23 @@ func (m *Model) convertResponse(resp *openai.ChatCompletion) (*model.LLMResponse
 		Parts: []*genai.Part{},
 	}
 
-	// Reasoning lives in fields openai-go does not type, so the dialect
-	// reads it from the raw JSON envelope. Without a reasoning decoder
-	// nothing is read, which is what OpenAI's own reasoning models need:
-	// they never expose the reasoning text on this API.
-	if m.reasoningDecoder != nil {
-		content.Parts = append(content.Parts, m.reasoningDecoder.DecodeMessage(choice.Message.RawJSON())...)
-	}
-
-	if choice.Message.Content != "" {
-		content.Parts = append(content.Parts, &genai.Part{Text: choice.Message.Content})
+	if m.contentDecoder != nil {
+		content.Parts = append(content.Parts, m.contentDecoder.DecodeContent(choice.Message.RawJSON())...)
+	} else {
+		// Reasoning lives in fields openai-go does not type, so the dialect
+		// reads it from the raw JSON envelope.
+		if m.reasoningDecoder != nil {
+			content.Parts = append(content.Parts, m.reasoningDecoder.DecodeMessage(choice.Message.RawJSON())...)
+		}
+		if choice.Message.Content != "" {
+			content.Parts = append(content.Parts, &genai.Part{Text: choice.Message.Content})
+		}
 	}
 
 	for _, tc := range choice.Message.ToolCalls {
 		content.Parts = append(content.Parts, &genai.Part{
 			FunctionCall: &genai.FunctionCall{
-				ID:   tc.ID,
+				ID:   m.denormalizeToolCallID(tc.ID),
 				Name: tc.Function.Name,
 				Args: parseJSONArgs(tc.Function.Arguments),
 			},

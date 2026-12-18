@@ -105,6 +105,12 @@ type ReasoningDecoder interface {
 	NewAccumulator() ReasoningAccumulator
 }
 
+// ResponseContentDecoder decodes provider-specific content arrays into parts.
+// It returns text and thought parts in wire order.
+type ResponseContentDecoder interface {
+	DecodeContent(rawJSON string) []*genai.Part
+}
+
 // ReasoningEncoder renders a turn's thought Parts as extra fields for the
 // assistant message, used by the native egress mode. The map goes through
 // the SDK's extra-fields escape hatch, so any JSON-serialisable value
