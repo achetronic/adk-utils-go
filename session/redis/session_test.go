@@ -778,6 +778,46 @@ func TestGetAfterTimestamp(t *testing.T) {
 	t.Logf("✓ GetAfterTimestamp: filtered to events after cutoff")
 }
 
+func TestGetExcludeEvents(t *testing.T) {
+	svc := setupTestService(t)
+	ctx := context.Background()
+	app := uniquePrefix(t)
+
+	resp, err := svc.Create(ctx, &session.CreateRequest{
+		AppName: app, UserID: "user-1", State: map[string]any{"key": "value"},
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := svc.AppendEvent(ctx, resp.Session, &session.Event{Author: "user"}); err != nil {
+			t.Fatalf("AppendEvent %d failed: %v", i, err)
+		}
+	}
+
+	got, err := svc.Get(ctx, &session.GetRequest{
+		AppName:         app,
+		UserID:          "user-1",
+		SessionID:       resp.Session.ID(),
+		ExcludeEvents:   true,
+		NumRecentEvents: 1,
+		After:           time.Unix(0, 0),
+	})
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if got.Session.Events().Len() != 0 {
+		t.Errorf("expected no events, got %d", got.Session.Events().Len())
+	}
+	value, err := got.Session.State().Get("key")
+	if err != nil {
+		t.Fatalf("expected session state to be preserved: %v", err)
+	}
+	if value != "value" {
+		t.Errorf("state value = %v, want value", value)
+	}
+}
+
 func TestListMergesStateTiers(t *testing.T) {
 	svc := setupTestService(t)
 	ctx := context.Background()

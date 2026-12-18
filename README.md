@@ -74,7 +74,7 @@ tool_call_id shape, usage buckets outside the standard object, and a last
 pass over the request params.
 
 ```go
-// Plain-text reasoning (Kimi, Mistral, vLLM, llama.cpp, ...)
+// Plain-text reasoning (Kimi, vLLM, llama.cpp, ...)
 llmModel := completions.New(completions.Config{
     BaseURL:   "http://localhost:11434/v1",
     ModelName: "qwen3:8b",
@@ -93,6 +93,14 @@ llmModel := completions.New(completions.Config{
     BaseURL:   "https://openrouter.ai/api/v1",
     ModelName: "anthropic/claude-sonnet-4.6",
     Dialect:   completions.OpenRouter,
+})
+
+// Mistral's native content chunks and tool IDs
+llmModel = completions.New(completions.Config{
+    APIKey:    os.Getenv("MISTRAL_API_KEY"),
+    BaseURL:   "https://api.mistral.ai/v1",
+    ModelName: "mistral-5-nano",
+    Dialect:   completions.Mistral,
 })
 ```
 

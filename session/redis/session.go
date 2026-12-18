@@ -171,38 +171,40 @@ func (s *RedisSessionService) Get(ctx context.Context, req *session.GetRequest) 
 	}
 
 	eventsKey := s.eventsKey(req.AppName, req.UserID, req.SessionID)
-	eventData, err := s.client.LRange(ctx, eventsKey, 0, -1).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return nil, fmt.Errorf("failed to get events: %w", err)
-	}
-
 	var events []*session.Event
-	for _, ed := range eventData {
-		var evt session.Event
-		if err := json.Unmarshal([]byte(ed), &evt); err != nil {
-			continue
+	if !req.ExcludeEvents {
+		eventData, err := s.client.LRange(ctx, eventsKey, 0, -1).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return nil, fmt.Errorf("failed to get events: %w", err)
 		}
-		events = append(events, &evt)
-	}
 
-	if req.NumRecentEvents > 0 && len(events) > req.NumRecentEvents {
-		events = events[len(events)-req.NumRecentEvents:]
-	}
-	if !req.After.IsZero() {
-		var filtered []*session.Event
-		for _, evt := range events {
-			if !evt.Timestamp.Before(req.After) {
-				filtered = append(filtered, evt)
+		for _, ed := range eventData {
+			var evt session.Event
+			if err := json.Unmarshal([]byte(ed), &evt); err != nil {
+				continue
 			}
+			events = append(events, &evt)
 		}
-		events = filtered
+
+		if req.NumRecentEvents > 0 && len(events) > req.NumRecentEvents {
+			events = events[len(events)-req.NumRecentEvents:]
+		}
+		if !req.After.IsZero() {
+			var filtered []*session.Event
+			for _, evt := range events {
+				if !evt.Timestamp.Before(req.After) {
+					filtered = append(filtered, evt)
+				}
+			}
+			events = filtered
+		}
 	}
 
 	appState := s.loadAppState(ctx, req.AppName)
 	userState := s.loadUserState(ctx, req.AppName, req.UserID)
 	mergedState := mergeStates(appState, userState, storable.State)
 
-	filtered := req.NumRecentEvents > 0 || !req.After.IsZero()
+	filtered := req.ExcludeEvents || req.NumRecentEvents > 0 || !req.After.IsZero()
 
 	sess := &redisSession{
 		id:             storable.ID,

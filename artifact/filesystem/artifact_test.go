@@ -5,6 +5,8 @@ package filesystem
 
 import (
 	"context"
+	"net/url"
+	"os"
 	"testing"
 
 	"google.golang.org/adk/v2/artifact"
@@ -21,6 +23,8 @@ func newTestService(t *testing.T) *FilesystemService {
 	return svc
 }
 
+func versionPtr(version int64) *int64 { return &version }
+
 func TestSaveAndLoadText(t *testing.T) {
 	svc := newTestService(t)
 	ctx := context.Background()
@@ -35,8 +39,8 @@ func TestSaveAndLoadText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save failed: %v", err)
 	}
-	if saveResp.Version != 1 {
-		t.Fatalf("expected version 1, got %d", saveResp.Version)
+	if saveResp.Version != 0 {
+		t.Fatalf("expected version 0, got %d", saveResp.Version)
 	}
 
 	loadResp, err := svc.Load(ctx, &artifact.LoadRequest{
@@ -100,7 +104,7 @@ func TestVersioning(t *testing.T) {
 	svc := newTestService(t)
 	ctx := context.Background()
 
-	for i := 1; i <= 3; i++ {
+	for i := int64(0); i < 3; i++ {
 		resp, err := svc.Save(ctx, &artifact.SaveRequest{
 			AppName:   "app1",
 			UserID:    "user1",
@@ -111,7 +115,7 @@ func TestVersioning(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save %d failed: %v", i, err)
 		}
-		if resp.Version != int64(i) {
+		if resp.Version != i {
 			t.Fatalf("expected version %d, got %d", i, resp.Version)
 		}
 	}
@@ -125,8 +129,8 @@ func TestVersioning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load latest failed: %v", err)
 	}
-	if loadResp.Part.Text != "version 3" {
-		t.Fatalf("expected 'version 3', got %q", loadResp.Part.Text)
+	if loadResp.Part.Text != "version 2" {
+		t.Fatalf("expected 'version 2', got %q", loadResp.Part.Text)
 	}
 
 	loadResp, err = svc.Load(ctx, &artifact.LoadRequest{
@@ -134,13 +138,13 @@ func TestVersioning(t *testing.T) {
 		UserID:    "user1",
 		SessionID: "sess1",
 		FileName:  "doc.txt",
-		Version:   1,
+		Version:   versionPtr(0),
 	})
 	if err != nil {
-		t.Fatalf("load version 1 failed: %v", err)
+		t.Fatalf("load version 0 failed: %v", err)
 	}
-	if loadResp.Part.Text != "version 1" {
-		t.Fatalf("expected 'version 1', got %q", loadResp.Part.Text)
+	if loadResp.Part.Text != "version 0" {
+		t.Fatalf("expected 'version 0', got %q", loadResp.Part.Text)
 	}
 }
 
@@ -173,8 +177,8 @@ func TestVersionsList(t *testing.T) {
 	if len(versResp.Versions) != 3 {
 		t.Fatalf("expected 3 versions, got %d", len(versResp.Versions))
 	}
-	if versResp.Versions[0] != 3 {
-		t.Fatalf("expected newest first (3), got %d", versResp.Versions[0])
+	if versResp.Versions[0] != 2 {
+		t.Fatalf("expected newest first (2), got %d", versResp.Versions[0])
 	}
 }
 
@@ -265,7 +269,7 @@ func TestDeleteSingleVersion(t *testing.T) {
 		UserID:    "user1",
 		SessionID: "sess1",
 		FileName:  "doc.txt",
-		Version:   2,
+		Version:   versionPtr(2),
 	})
 	if err != nil {
 		t.Fatalf("delete version 2 failed: %v", err)
@@ -390,6 +394,84 @@ func TestValidationErrors(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected validation error for nil Part")
+	}
+}
+
+func TestArtifactVersionMetadata(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+
+	saveResp, err := svc.Save(ctx, &artifact.SaveRequest{
+		AppName:   "app1",
+		UserID:    "user1",
+		SessionID: "sess1",
+		FileName:  "doc.txt",
+		Part:      genai.NewPartFromText("first"),
+		CustomMetadata: map[string]any{
+			"key":   "value",
+			"count": 42,
+		},
+	})
+	if err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	if saveResp.Version != 0 {
+		t.Fatalf("expected first version 0, got %d", saveResp.Version)
+	}
+
+	first, err := svc.GetArtifactVersion(ctx, &artifact.GetArtifactVersionRequest{
+		AppName:   "app1",
+		UserID:    "user1",
+		SessionID: "sess1",
+		FileName:  "doc.txt",
+		Version:   versionPtr(0),
+	})
+	if err != nil {
+		t.Fatalf("get first version failed: %v", err)
+	}
+	if first.ArtifactVersion.Version != 0 {
+		t.Fatalf("expected metadata version 0, got %d", first.ArtifactVersion.Version)
+	}
+	if first.ArtifactVersion.CustomMetadata["key"] != "value" {
+		t.Fatalf("expected string metadata, got %#v", first.ArtifactVersion.CustomMetadata)
+	}
+	if first.ArtifactVersion.CustomMetadata["count"] != "42" {
+		t.Fatalf("expected metadata values as strings, got %#v", first.ArtifactVersion.CustomMetadata)
+	}
+	parsedURI, err := url.Parse(first.ArtifactVersion.CanonicalURI)
+	if err != nil {
+		t.Fatalf("invalid canonical URI %q: %v", first.ArtifactVersion.CanonicalURI, err)
+	}
+	if parsedURI.Scheme != "file" {
+		t.Fatalf("expected file URI, got %q", first.ArtifactVersion.CanonicalURI)
+	}
+	if _, err := os.Stat(parsedURI.Path); err != nil {
+		t.Fatalf("canonical URI does not point to the artifact: %v", err)
+	}
+
+	if _, err := svc.Save(ctx, &artifact.SaveRequest{
+		AppName:   "app1",
+		UserID:    "user1",
+		SessionID: "sess1",
+		FileName:  "doc.txt",
+		Part:      genai.NewPartFromText("second"),
+	}); err != nil {
+		t.Fatalf("second save failed: %v", err)
+	}
+	latest, err := svc.GetArtifactVersion(ctx, &artifact.GetArtifactVersionRequest{
+		AppName:   "app1",
+		UserID:    "user1",
+		SessionID: "sess1",
+		FileName:  "doc.txt",
+	})
+	if err != nil {
+		t.Fatalf("get latest version failed: %v", err)
+	}
+	if latest.ArtifactVersion.Version != 1 {
+		t.Fatalf("expected latest version 1, got %d", latest.ArtifactVersion.Version)
+	}
+	if latest.ArtifactVersion.CustomMetadata == nil || len(latest.ArtifactVersion.CustomMetadata) != 0 {
+		t.Fatalf("expected empty metadata map, got %#v", latest.ArtifactVersion.CustomMetadata)
 	}
 }
 
