@@ -93,7 +93,7 @@ func (a *mockArtifacts) List(_ context.Context) (*artifact.ListResponse, error) 
 func (a *mockArtifacts) Load(_ context.Context, _ string) (*artifact.LoadResponse, error) {
 	return nil, nil
 }
-func (a *mockArtifacts) LoadVersion(_ context.Context, _ string, _ int) (*artifact.LoadResponse, error) {
+func (a *mockArtifacts) LoadVersion(_ context.Context, _ string, _ *int64) (*artifact.LoadResponse, error) {
 	return nil, nil
 }
 
@@ -103,6 +103,8 @@ type mockLLM struct {
 }
 
 func (m *mockLLM) Name() string { return m.name }
+
+func (m *mockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *mockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	resp := m.response
@@ -123,6 +125,8 @@ type countingMockLLM struct {
 }
 
 func (m *countingMockLLM) Name() string { return m.name }
+
+func (m *countingMockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *countingMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	idx := m.calls

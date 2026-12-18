@@ -12,6 +12,12 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestModelCapabilities(t *testing.T) {
+	if !(&Model{}).Capabilities().AcceptsOutputSchemaAndTools {
+		t.Fatal("expected output schemas and tools to be supported")
+	}
+}
+
 func TestConvertSchema(t *testing.T) {
 	cases := []struct {
 		name   string

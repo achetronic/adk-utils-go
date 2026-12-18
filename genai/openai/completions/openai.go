@@ -212,6 +212,11 @@ func (m *Model) Name() string {
 	return m.modelName
 }
 
+// Capabilities reports whether output schemas can be sent with tools.
+func (m *Model) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
 // GenerateContent sends a request to the LLM and returns responses.
 // Set stream=true for streaming responses, false for a single response.
 func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {

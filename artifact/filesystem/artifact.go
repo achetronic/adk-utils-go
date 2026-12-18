@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,6 +70,16 @@ func (s *FilesystemService) versionPath(appName, userID, sessionID, fileName str
 	return filepath.Join(s.artifactDir(appName, userID, sessionID, fileName), fmt.Sprintf("%d.json", version))
 }
 
+func metadataPath(path string) string { return path + ".meta" }
+
+func canonicalURI(path string) (string, error) {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve artifact path: %w", err)
+	}
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(absolutePath)}).String(), nil
+}
+
 func (s *FilesystemService) sessionDir(appName, userID, sessionID string) string {
 	return filepath.Join(s.basePath, appName, userID, sessionID)
 }
@@ -91,7 +102,7 @@ func (s *FilesystemService) Save(_ context.Context, req *artifact.SaveRequest) (
 		return nil, fmt.Errorf("failed to create artifact directory: %w", err)
 	}
 
-	nextVersion := int64(1)
+	nextVersion := int64(0)
 	if latest, err := s.latestVersion(dir); err == nil {
 		nextVersion = latest + 1
 	}
@@ -101,9 +112,25 @@ func (s *FilesystemService) Save(_ context.Context, req *artifact.SaveRequest) (
 		return nil, fmt.Errorf("failed to marshal artifact: %w", err)
 	}
 
+	customMetadata := make(map[string]string, len(req.CustomMetadata))
+	for key, value := range req.CustomMetadata {
+		customMetadata[key] = fmt.Sprint(value)
+	}
+	metadata, err := json.Marshal(customMetadata)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal artifact metadata: %w", err)
+	}
+
 	path := s.versionPath(req.AppName, req.UserID, req.SessionID, req.FileName, nextVersion)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write artifact: %w", err)
+	}
+	if len(customMetadata) > 0 {
+		if err := os.WriteFile(metadataPath(path), metadata, 0o644); err != nil {
+			_ = os.Remove(path)
+			_ = os.Remove(metadataPath(path))
+			return nil, fmt.Errorf("failed to write artifact metadata: %w", err)
+		}
 	}
 
 	return &artifact.SaveResponse{Version: nextVersion}, nil
@@ -118,8 +145,10 @@ func (s *FilesystemService) Load(_ context.Context, req *artifact.LoadRequest) (
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	version := req.Version
-	if version <= 0 {
+	var version int64
+	if req.Version != nil {
+		version = *req.Version
+	} else {
 		dir := s.artifactDir(req.AppName, req.UserID, req.SessionID, req.FileName)
 		latest, err := s.latestVersion(dir)
 		if err != nil {
@@ -154,10 +183,13 @@ func (s *FilesystemService) Delete(_ context.Context, req *artifact.DeleteReques
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if req.Version != 0 {
-		path := s.versionPath(req.AppName, req.UserID, req.SessionID, req.FileName, req.Version)
+	if req.Version != nil {
+		path := s.versionPath(req.AppName, req.UserID, req.SessionID, req.FileName, *req.Version)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("failed to delete artifact version: %w", err)
+		}
+		if err := os.Remove(metadataPath(path)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to delete artifact metadata: %w", err)
 		}
 		s.cleanEmptyDirs(s.artifactDir(req.AppName, req.UserID, req.SessionID, req.FileName))
 		return nil
@@ -214,7 +246,7 @@ func (s *FilesystemService) Versions(_ context.Context, req *artifact.VersionsRe
 }
 
 // GetArtifactVersion implements artifact.Service. Returns the metadata for a
-// specific version of an artifact (or the latest version when req.Version <= 0).
+// specific version of an artifact (or the latest version when req.Version is nil).
 func (s *FilesystemService) GetArtifactVersion(_ context.Context, req *artifact.GetArtifactVersionRequest) (*artifact.GetArtifactVersionResponse, error) {
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("request validation failed: %w", err)
@@ -223,8 +255,10 @@ func (s *FilesystemService) GetArtifactVersion(_ context.Context, req *artifact.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	version := req.Version
-	if version <= 0 {
+	var version int64
+	if req.Version != nil {
+		version = *req.Version
+	} else {
 		dir := s.artifactDir(req.AppName, req.UserID, req.SessionID, req.FileName)
 		latest, err := s.latestVersion(dir)
 		if err != nil {
@@ -257,11 +291,32 @@ func (s *FilesystemService) GetArtifactVersion(_ context.Context, req *artifact.
 		createTime = info.ModTime()
 	}
 
+	customMetadata := make(map[string]any)
+	metadataData, err := os.ReadFile(metadataPath(path))
+	if err == nil {
+		var stored map[string]string
+		if err := json.Unmarshal(metadataData, &stored); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal artifact metadata: %w", err)
+		}
+		for key, value := range stored {
+			customMetadata[key] = value
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to read artifact metadata: %w", err)
+	}
+
+	artifactURI, err := canonicalURI(path)
+	if err != nil {
+		return nil, err
+	}
+
 	return &artifact.GetArtifactVersionResponse{
 		ArtifactVersion: &artifact.ArtifactVersion{
-			Version:    version,
-			MimeType:   mimeType,
-			CreateTime: createTime,
+			Version:        version,
+			CanonicalURI:   artifactURI,
+			CustomMetadata: customMetadata,
+			MimeType:       mimeType,
+			CreateTime:     createTime,
 		},
 	}, nil
 }

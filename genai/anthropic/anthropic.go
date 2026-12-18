@@ -196,6 +196,11 @@ func (m *Model) Name() string {
 	return m.modelName
 }
 
+// Capabilities reports that output schemas are not accepted together with tools.
+func (m *Model) Capabilities() model.Capabilities {
+	return model.Capabilities{}
+}
+
 // GenerateContent sends the request to Anthropic and returns responses (streaming or single).
 func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	if stream {

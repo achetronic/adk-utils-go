@@ -11,6 +11,12 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestModelCapabilities(t *testing.T) {
+	if (&Model{}).Capabilities().AcceptsOutputSchemaAndTools {
+		t.Fatal("expected output schemas and tools to be unsupported")
+	}
+}
+
 // Anthropic's ToolChoiceUnionParam is a discriminated union with four
 // mutually-exclusive variants (OfAuto / OfAny / OfTool / OfNone). We assert
 // on the variant pointers directly because the nested Type field uses

@@ -11,6 +11,12 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestModelCapabilities(t *testing.T) {
+	if !(&Model{}).Capabilities().AcceptsOutputSchemaAndTools {
+		t.Fatal("expected output schemas and tools to be supported")
+	}
+}
+
 // applyGenerationConfig must translate genai.ToolConfig.FunctionCallingConfig
 // into OpenAI's tool_choice field. Without this, models that drift into
 // plain-text replies under tool_choice="auto" (the OpenAI default) cannot be

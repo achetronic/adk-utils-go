@@ -59,7 +59,7 @@ func (a *mockArtifacts) List(_ context.Context) (*artifact.ListResponse, error) 
 func (a *mockArtifacts) Load(_ context.Context, _ string) (*artifact.LoadResponse, error) {
 	return nil, nil
 }
-func (a *mockArtifacts) LoadVersion(_ context.Context, _ string, _ int) (*artifact.LoadResponse, error) {
+func (a *mockArtifacts) LoadVersion(_ context.Context, _ string, _ *int64) (*artifact.LoadResponse, error) {
 	return nil, nil
 }
 
