@@ -32,13 +32,13 @@ const (
 	ReasoningEgressOmit ReasoningEgressMode = "omit"
 )
 
-// ReasoningAccumulator rebuilds one streamed turn's reasoning from the
+// ReasoningAccumulator rebuilds one streamed turn's parts from the
 // Parts a ReasoningDecoder decoded off the deltas.
 type ReasoningAccumulator interface {
 	// AddDelta folds one delta's decoded Parts into the accumulated state.
 	AddDelta(parts []*genai.Part)
-	// Parts renders the accumulated reasoning as thought Parts, in the order
-	// the model produced it. Returns nil when nothing arrived.
+	// Parts renders the accumulated parts in the order the model produced
+	// them. Returns nil when nothing arrived.
 	Parts() []*genai.Part
 }
 
@@ -71,6 +71,119 @@ func probeString(probe map[string]json.RawMessage, fields []string) string {
 		}
 	}
 	return ""
+}
+
+type responseContentChunk struct {
+	Type      string                `json:"type"`
+	Text      string                `json:"text"`
+	Thinking  []responseContentText `json:"thinking"`
+	Signature string                `json:"signature"`
+}
+
+type responseContentText struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// decodeContentParts decodes a provider content string or content chunk array.
+// The boolean reports whether the wire shape was understood.
+func decodeContentParts(rawJSON string) ([]*genai.Part, bool) {
+	probe := probeRawJSON(rawJSON)
+	raw, ok := probe["content"]
+	if !ok || len(raw) == 0 {
+		return nil, true
+	}
+
+	var chunks []responseContentChunk
+	if err := json.Unmarshal(raw, &chunks); err == nil {
+		parts := make([]*genai.Part, 0, len(chunks))
+		for _, chunk := range chunks {
+			if chunk.Type == "" && chunk.Text == "" && len(chunk.Thinking) == 0 && chunk.Signature == "" {
+				return nil, false
+			}
+			chunkType := chunk.Type
+			if chunkType == "" {
+				if len(chunk.Thinking) > 0 {
+					chunkType = "thinking"
+				} else {
+					chunkType = "text"
+				}
+			}
+			switch chunkType {
+			case "text":
+				if chunk.Text != "" {
+					parts = append(parts, &genai.Part{Text: chunk.Text})
+				}
+			case "thinking":
+				var text string
+				for _, item := range chunk.Thinking {
+					if item.Type != "" && item.Type != "text" {
+						return nil, false
+					}
+					if item.Type == "" && item.Text == "" {
+						return nil, false
+					}
+					text += item.Text
+				}
+				if text == "" && chunk.Signature == "" {
+					continue
+				}
+				part := &genai.Part{Thought: true, Text: text}
+				if chunk.Signature != "" {
+					part.ThoughtSignature = []byte(chunk.Signature)
+				}
+				parts = append(parts, part)
+			default:
+				return nil, false
+			}
+		}
+		return parts, true
+	}
+
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, false
+	}
+	if text == "" {
+		return nil, true
+	}
+	return []*genai.Part{{Text: text}}, true
+}
+
+func contentHandled(rawJSON string, decoded []*genai.Part) bool {
+	expected, ok := decodeContentParts(rawJSON)
+	if !ok {
+		return false
+	}
+	return containsContentParts(expected, decoded)
+}
+
+func containsContentParts(expected, decoded []*genai.Part) bool {
+	next := 0
+	for _, want := range expected {
+		found := false
+		for ; next < len(decoded); next++ {
+			if sameContentPart(want, decoded[next]) {
+				found = true
+				next++
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func sameContentPart(want, got *genai.Part) bool {
+	if want == nil || got == nil {
+		return want == got
+	}
+	if want.Text != got.Text || want.Thought != got.Thought {
+		return false
+	}
+	return len(want.ThoughtSignature) == 0 || string(want.ThoughtSignature) == string(got.ThoughtSignature)
 }
 
 // thoughtPart builds one thought Part carrying the given text.

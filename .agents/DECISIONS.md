@@ -322,7 +322,7 @@ change.
 
 ### O12 - Mistral content chunks and tool IDs
 
-Mistral Chat Completions returns `content` as an array of text and thinking chunks, not always as a plain string. The Mistral dialect decodes those chunks into genai parts and encodes reasoning on replay as thinking chunks. Tool call IDs are exactly 9 alphanumeric characters; other IDs are hashed to that shape and mapped back to the ADK ID.
+Mistral Chat Completions returns `content` as an array of text and thinking chunks, not always as a plain string. The Mistral dialect decodes those chunks into genai parts and encodes reasoning on replay as thinking chunks. It uses the existing ReasoningDecoder and ReasoningAccumulator contracts. Tool call IDs are exactly 9 alphanumeric characters; other IDs are hashed to that shape and mapped back to the ADK ID.
 
 ## Anthropic adapter (`genai/anthropic`)
 

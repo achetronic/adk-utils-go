@@ -87,28 +87,21 @@ type ParamsAdjuster interface {
 	AdjustParams(params *openai.ChatCompletionNewParams, req *model.LLMRequest, stream bool)
 }
 
-// ReasoningDecoder reads the reasoning fields a provider adds to
-// responses, in wire shapes the official Chat Completions schema does not
-// define, and turns them into thought Parts. The SDK does not type any of
-// these fields; they live only in the raw JSON envelope the decoder
-// receives. Not implemented means nothing is read, which is what OpenAI's
-// own API needs: its reasoning models expose a token count only.
+// ReasoningDecoder reads provider-specific response content into parts.
+// Implementations may return text and thought parts in wire order. The SDK
+// does not type provider fields; they live only in the raw JSON envelope the
+// decoder receives. Not implemented means nothing is read, which is what
+// OpenAI's own API needs: its reasoning models expose a token count only.
 type ReasoningDecoder interface {
-	// DecodeMessage reads the reasoning one complete response message
+	// DecodeMessage reads the content one complete response message
 	// carries, from the message's raw JSON envelope. Returns nil when it
 	// carries none.
 	DecodeMessage(rawJSON string) []*genai.Part
-	// DecodeDelta reads the reasoning one stream chunk's delta carries,
+	// DecodeDelta reads the content one stream chunk's delta carries,
 	// from the delta's raw JSON envelope. Returns nil when it carries none.
 	DecodeDelta(rawJSON string) []*genai.Part
 	// NewAccumulator returns a fresh accumulator for one streamed turn.
 	NewAccumulator() ReasoningAccumulator
-}
-
-// ResponseContentDecoder decodes provider-specific content arrays into parts.
-// It returns text and thought parts in wire order.
-type ResponseContentDecoder interface {
-	DecodeContent(rawJSON string) []*genai.Part
 }
 
 // ReasoningEncoder renders a turn's thought Parts as extra fields for the

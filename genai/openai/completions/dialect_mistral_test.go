@@ -43,7 +43,7 @@ func TestMistralConvertResponseContentChunks(t *testing.T) {
 }
 
 func TestMistralDecodeContentPlainString(t *testing.T) {
-	parts := Mistral.DecodeContent(`{"content":"plain"}`)
+	parts := Mistral.DecodeMessage(`{"content":"plain"}`)
 	if len(parts) != 1 || parts[0].Thought || parts[0].Text != "plain" {
 		t.Fatalf("parts = %#v, want one plain text part", parts)
 	}
@@ -65,6 +65,53 @@ func TestMistralNormalizeToolID(t *testing.T) {
 	if got := m.denormalizeToolCallID(wire); got != long {
 		t.Errorf("denormalize = %q, want %q", got, long)
 	}
+}
+
+func TestMistralPlainStringResponses(t *testing.T) {
+	t.Run("non-streaming", func(t *testing.T) {
+		raw := `{"id":"x","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+		var resp openai.ChatCompletion
+		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		m := New(Config{ModelName: "m", Dialect: Mistral})
+		got, err := m.convertResponse(&resp)
+		if err != nil {
+			t.Fatalf("convertResponse: %v", err)
+		}
+		if len(got.Content.Parts) != 1 || got.Content.Parts[0].Thought || got.Content.Parts[0].Text != "ok" {
+			t.Fatalf("parts = %#v, want one text part ok", got.Content.Parts)
+		}
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w,
+				"data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n"+
+					"data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"+
+					"data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		m := New(Config{BaseURL: srv.URL, APIKey: "test-key", ModelName: "m", Dialect: Mistral})
+		var final *model.LLMResponse
+		for resp, err := range m.GenerateContent(context.Background(), &model.LLMRequest{
+			Config:   &genai.GenerateContentConfig{},
+			Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "hi"}}}},
+		}, true) {
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+			final = resp
+		}
+		if final == nil || final.Content == nil || len(final.Content.Parts) != 1 {
+			t.Fatalf("final response = %#v, want one part", final)
+		}
+		if final.Content.Parts[0].Thought || final.Content.Parts[0].Text != "ok" {
+			t.Errorf("final part = %#v, want text ok", final.Content.Parts[0])
+		}
+	})
 }
 
 func TestMistralWireReasoningAndToolIDs(t *testing.T) {

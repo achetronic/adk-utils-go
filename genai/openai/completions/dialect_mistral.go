@@ -6,7 +6,6 @@ package completions
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
@@ -69,64 +68,33 @@ func (MistralDialect) ApplyThinkingLevel(params *openai.ChatCompletionNewParams,
 	params.ReasoningEffort = shared.ReasoningEffort(effort)
 }
 
-func (MistralDialect) DecodeContent(rawJSON string) []*genai.Part {
-	var message struct {
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal([]byte(rawJSON), &message); err != nil || len(message.Content) == 0 {
-		return nil
-	}
-
-	var chunks []mistralContentChunk
-	if err := json.Unmarshal(message.Content, &chunks); err == nil {
-		return mistralParts(chunks)
-	}
-
-	var text string
-	if err := json.Unmarshal(message.Content, &text); err == nil && text != "" {
-		return []*genai.Part{{Text: text}}
-	}
-	return nil
-}
-
-type mistralContentChunk struct {
-	Type      string             `json:"type"`
-	Text      string             `json:"text"`
-	Thinking  []mistralTextChunk `json:"thinking"`
-	Signature string             `json:"signature"`
-}
-
-type mistralTextChunk struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
-func mistralParts(chunks []mistralContentChunk) []*genai.Part {
-	var parts []*genai.Part
-	for _, chunk := range chunks {
-		switch chunk.Type {
-		case "text":
-			if chunk.Text != "" {
-				parts = append(parts, &genai.Part{Text: chunk.Text})
-			}
-		case "thinking":
-			var text string
-			for _, item := range chunk.Thinking {
-				if item.Type == "text" || item.Type == "" {
-					text += item.Text
-				}
-			}
-			if text == "" && chunk.Signature == "" {
-				continue
-			}
-			part := &genai.Part{Thought: true, Text: text}
-			if chunk.Signature != "" {
-				part.ThoughtSignature = []byte(chunk.Signature)
-			}
-			parts = append(parts, part)
-		}
-	}
+func (d MistralDialect) decodeContent(rawJSON string) []*genai.Part {
+	parts, _ := decodeContentParts(rawJSON)
 	return parts
+}
+
+func (d MistralDialect) DecodeMessage(rawJSON string) []*genai.Part {
+	return d.decodeContent(rawJSON)
+}
+
+func (d MistralDialect) DecodeDelta(rawJSON string) []*genai.Part {
+	return d.decodeContent(rawJSON)
+}
+
+func (MistralDialect) NewAccumulator() ReasoningAccumulator {
+	return &mistralReasoningAccumulator{}
+}
+
+type mistralReasoningAccumulator struct {
+	parts []*genai.Part
+}
+
+func (a *mistralReasoningAccumulator) AddDelta(parts []*genai.Part) {
+	a.parts = append(a.parts, parts...)
+}
+
+func (a *mistralReasoningAccumulator) Parts() []*genai.Part {
+	return a.parts
 }
 
 func (MistralDialect) AdjustParams(params *openai.ChatCompletionNewParams, _ *model.LLMRequest, _ bool) {
